@@ -4,22 +4,8 @@ use crate::{
         strip_prefix_word,
     },
     structure::gpio::GpioPin,
-    structure::ir::{Action, BoolOp, Expr, SetupConfig},
+    structure::ir::{Action, BoolOp, Expr, SetupConfig, TaskChunk, ThreadChunk, VarValue},
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThreadChunk {
-    pub header: String, // ex.: "rung_01" (o que vem após THREAD)
-    pub start_line: usize,
-    pub lines: Vec<SourceLine>, // conteúdo interno entre THREAD e ENDTHREAD
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskChunk {
-    pub header: String, // ex.: "principal" (o que vem após TASK)
-    pub start_line: usize,
-    pub threads: Vec<ThreadChunk>, // vetor de cada THREAD dentro desta TASK
-}
 
 pub fn extract_between_markers(
     lines: &[SourceLine],
@@ -199,7 +185,7 @@ pub fn extract_action(content: &str) -> Option<Action> {
     }
 
     let tokens: Vec<&str> = trimmed
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|s| !s.is_empty())
         .collect();
 
@@ -207,23 +193,64 @@ pub fn extract_action(content: &str) -> Option<Action> {
         return None;
     }
 
-    let pin_num = extract_gpio_number(&tokens)?;
-    let pin = GpioPin::output(pin_num);
+    if let Some(pin_num) = extract_gpio_number(&tokens) {
+        let pin = GpioPin::output(pin_num);
 
-    if tokens.iter().any(|t| t.eq_ignore_ascii_case("RESET")) {
-        return Some(Action::Reset { pin });
+        if tokens.iter().any(|t| t.eq_ignore_ascii_case("RESET")) {
+            return Some(Action::Reset { pin });
+        }
+
+        if tokens.iter().any(|t| t.eq_ignore_ascii_case("SET")) {
+            let value = if tokens.iter().any(|t| t.eq_ignore_ascii_case("TRUE")) {
+                true
+            } else if tokens.iter().any(|t| t.eq_ignore_ascii_case("FALSE")) {
+                false
+            } else {
+                return None;
+            };
+
+            return Some(Action::Set { pin, value });
+        }
+
+        return None;
     }
 
-    if tokens.iter().any(|t| t.eq_ignore_ascii_case("SET")) {
-        let value = if tokens.iter().any(|t| t.eq_ignore_ascii_case("TRUE")) {
-            true
-        } else if tokens.iter().any(|t| t.eq_ignore_ascii_case("FALSE")) {
-            false
+    extract_var_action_from_tokens(&tokens)
+}
+
+fn extract_var_action_from_tokens(tokens: &[&str]) -> Option<Action> {
+    if tokens.len() < 2 {
+        return None;
+    }
+
+    let var_name = tokens[0];
+    if var_name.chars().next()?.is_ascii_digit() {
+        return None;
+    }
+
+    let op = tokens[1].to_uppercase();
+    if op == "RESET" {
+        return Some(Action::VarReset {
+            name: var_name.to_string(),
+        });
+    }
+
+    if op == "SET" {
+        let val_token = tokens.get(2)?;
+        let value = if val_token.eq_ignore_ascii_case("TRUE") {
+            VarValue::Bool(true)
+        } else if val_token.eq_ignore_ascii_case("FALSE") {
+            VarValue::Bool(false)
+        } else if let Ok(num) = val_token.parse::<i64>() {
+            VarValue::Int(num)
         } else {
             return None;
         };
 
-        return Some(Action::Set { pin, value });
+        return Some(Action::VarSet {
+            name: var_name.to_string(),
+            value,
+        });
     }
 
     None

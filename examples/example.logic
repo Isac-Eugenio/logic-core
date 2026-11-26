@@ -5,7 +5,7 @@ SETUP
 
   GPIO2 SET IN
   GPIO4 SET IN
-  GPIO6 SET OUT
+  GPIO6 SET OUTh
 ENDSETUP
 
 TASK principal
@@ -14,6 +14,6 @@ TASK principal
   ENDTHREAD
 
   THREAD rung_02
-    GPIO2 -> bomba_ligada SET TRUE
+    GPIO2 -> bomba_ligada SET FALSE
   ENDTHREAD
 ENDTASK

@@ -1,5 +1,8 @@
-use logicc::manager::extract::{extract_action, extract_condition, extract_tasks_and_threads};
-use logicc::manager::source::{load_source_lines, split_arrow_pair};
+use logic_core::manager::{
+    extract::{extract_action, extract_condition, extract_tasks_and_threads},
+    source::{load_source_lines, split_arrow_pair},
+};
+
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
