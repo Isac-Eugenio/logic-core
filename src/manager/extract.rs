@@ -1,0 +1,230 @@
+use crate::{
+    manager::source::{
+        SourceLine, extract_gpio_number, parse_setup_gpio, parse_setup_var, split_once_word,
+        strip_prefix_word,
+    },
+    structure::gpio::GpioPin,
+    structure::ir::{Action, BoolOp, Expr, SetupConfig},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadChunk {
+    pub header: String, // ex.: "rung_01" (o que vem após THREAD)
+    pub start_line: usize,
+    pub lines: Vec<SourceLine>, // conteúdo interno entre THREAD e ENDTHREAD
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskChunk {
+    pub header: String, // ex.: "principal" (o que vem após TASK)
+    pub start_line: usize,
+    pub threads: Vec<ThreadChunk>, // vetor de cada THREAD dentro desta TASK
+}
+
+pub fn extract_between_markers(
+    lines: &[SourceLine],
+    start_key: &str,
+    end_key: &str,
+) -> Vec<Vec<SourceLine>> {
+    let start_upper = start_key.to_uppercase();
+    let end_upper = end_key.to_uppercase();
+
+    let mut chunks: Vec<Vec<SourceLine>> = Vec::new();
+    let mut current: Option<Vec<SourceLine>> = None;
+
+    for item in lines {
+        let code = item.code.trim();
+        if code.is_empty() {
+            if let Some(buf) = current.as_mut() {
+                buf.push(item.clone());
+            }
+            continue;
+        }
+
+        let upper = code.to_uppercase();
+        let first_token = upper.split_whitespace().next().unwrap_or("");
+
+        if first_token == start_upper {
+            current = Some(Vec::new());
+        } else if first_token == end_upper || upper.starts_with(&end_upper) {
+            if let Some(buf) = current.take() {
+                chunks.push(buf);
+            }
+        } else if let Some(buf) = current.as_mut() {
+            buf.push(item.clone());
+        }
+    }
+
+    chunks
+}
+pub fn extract_tasks_and_threads(lines: &[SourceLine]) -> Vec<TaskChunk> {
+    let mut tasks: Vec<TaskChunk> = Vec::new();
+    let mut current_task: Option<TaskChunk> = None;
+    let mut current_thread: Option<ThreadChunk> = None;
+
+    for item in lines {
+        let code = item.code.trim();
+        if code.is_empty() {
+            if let Some(th) = current_thread.as_mut() {
+                th.lines.push(item.clone());
+            }
+            continue;
+        }
+
+        let upper = code.to_uppercase();
+        let tokens: Vec<&str> = code.split_whitespace().collect();
+        let first = tokens.first().copied().unwrap_or("").to_uppercase();
+
+        if first == "TASK" {
+            let header = tokens[1..].join(" ");
+            current_task = Some(TaskChunk {
+                header,
+                start_line: item.line,
+                threads: Vec::new(),
+            });
+        } else if first == "ENDTASK" || upper.starts_with("ENDTASK") {
+            if let Some(mut task) = current_task.take() {
+                if let Some(th) = current_thread.take() {
+                    task.threads.push(th);
+                }
+                tasks.push(task);
+            }
+        } else if first == "THREAD" {
+            let header = tokens[1..].join(" ");
+            current_thread = Some(ThreadChunk {
+                header,
+                start_line: item.line,
+                lines: Vec::new(),
+            });
+        } else if first == "ENDTHREAD" || upper.starts_with("ENDTHRE") {
+            if let Some(th) = current_thread.take() {
+                if let Some(task) = current_task.as_mut() {
+                    task.threads.push(th);
+                }
+            }
+        } else if let Some(th) = current_thread.as_mut() {
+            th.lines.push(item.clone());
+        }
+    }
+
+    tasks
+}
+
+pub fn extract_setup_from_lines(lines: &[SourceLine]) -> SetupConfig {
+    let mut setup = SetupConfig::default();
+    let mut in_setup = false;
+
+    for item in lines {
+        let code = item.code.trim();
+        if code.is_empty() {
+            continue;
+        }
+
+        let upper = code.to_uppercase();
+        let tokens: Vec<&str> = code.split_whitespace().collect();
+        let first = tokens.first().copied().unwrap_or("").to_uppercase();
+
+        if first == "SETUP" {
+            in_setup = true;
+            continue;
+        } else if first == "ENDSETUP" || upper.starts_with("ENDSET") {
+            in_setup = false;
+            continue;
+        }
+
+        if !in_setup {
+            continue;
+        }
+
+        if first.starts_with("GPIO") {
+            if let Some(pin) = parse_setup_gpio(&tokens) {
+                setup.gpios.push(pin);
+            }
+        } else if first == "VAR" {
+            if let Some(var) = parse_setup_var(code) {
+                setup.variables.push(var);
+            }
+        }
+    }
+
+    setup
+}
+
+pub fn extract_condition(content: &str) -> Option<Expr> {
+    let trimmed = content.trim().trim_matches(|c| c == '(' || c == ')').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Some((left_s, right_s)) = split_once_word(trimmed, "AND") {
+        return Some(Expr::Binary {
+            left: Box::new(extract_condition(left_s)?),
+            op: BoolOp::And,
+            right: Box::new(extract_condition(right_s)?),
+        });
+    }
+
+    if let Some((left_s, right_s)) = split_once_word(trimmed, "OR") {
+        return Some(Expr::Binary {
+            left: Box::new(extract_condition(left_s)?),
+            op: BoolOp::Or,
+            right: Box::new(extract_condition(right_s)?),
+        });
+    }
+
+    if let Some(rest) = strip_prefix_word(trimmed, "NOT") {
+        return Some(Expr::UnaryNot(Box::new(extract_condition(rest)?)));
+    }
+
+    if trimmed.eq_ignore_ascii_case("TRUE") {
+        return Some(Expr::Literal(true));
+    }
+    if trimmed.eq_ignore_ascii_case("FALSE") {
+        return Some(Expr::Literal(false));
+    }
+
+    let tokens: Vec<&str> = trimmed
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let pin_num = extract_gpio_number(&tokens)?;
+    Some(Expr::Gpio(GpioPin::input(pin_num)))
+}
+
+pub fn extract_action(content: &str) -> Option<Action> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let tokens: Vec<&str> = trimmed
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if tokens.is_empty() {
+        return None;
+    }
+
+    let pin_num = extract_gpio_number(&tokens)?;
+    let pin = GpioPin::output(pin_num);
+
+    if tokens.iter().any(|t| t.eq_ignore_ascii_case("RESET")) {
+        return Some(Action::Reset { pin });
+    }
+
+    if tokens.iter().any(|t| t.eq_ignore_ascii_case("SET")) {
+        let value = if tokens.iter().any(|t| t.eq_ignore_ascii_case("TRUE")) {
+            true
+        } else if tokens.iter().any(|t| t.eq_ignore_ascii_case("FALSE")) {
+            false
+        } else {
+            return None;
+        };
+
+        return Some(Action::Set { pin, value });
+    }
+
+    None
+}

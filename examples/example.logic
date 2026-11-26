@@ -1,0 +1,19 @@
+-- Area de setup: declaracao de variaveis e direcao dos GPIOs
+SETUP
+  VAR bomba_ligada: BOOL = FALSE
+  VAR contador: INT = 0
+
+  GPIO2 SET IN
+  GPIO4 SET IN
+  GPIO6 SET OUT
+ENDSETUP
+
+TASK principal
+  THREAD rung_01
+    GPIO2 AND GPIO4 -> GPIO6 SET TRUE
+  ENDTHREAD
+
+  THREAD rung_02
+    GPIO2 -> bomba_ligada SET TRUE
+  ENDTHREAD
+ENDTASK
