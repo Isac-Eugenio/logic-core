@@ -9,10 +9,23 @@ pub enum BoolOp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Expr {
+pub enum VarOperand {
+    Var(String),
     Gpio(GpioPin),
     Literal(bool),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expr {
+    Gpio(GpioPin),
+    Var(String),
+    Literal(bool),
     Binary {
+        left: Box<Expr>,
+        op: BoolOp,
+        right: Box<Expr>,
+    },
+    VarBinary {
         left: Box<Expr>,
         op: BoolOp,
         right: Box<Expr>,
@@ -29,7 +42,7 @@ pub struct ThreadNode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskNode {
-    pub id: i32,
+    pub id: usize,
     pub name: String,
     pub threads: Vec<ThreadNode>,
 }

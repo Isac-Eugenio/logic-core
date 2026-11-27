@@ -1,7 +1,7 @@
 use crate::{
     manager::source::{
-        SourceLine, extract_gpio_number, parse_setup_gpio, parse_setup_var, split_once_word,
-        strip_prefix_word,
+        SourceLine, extract_gpio_number, is_valid_var_ident, parse_setup_gpio, parse_setup_var,
+        split_once_word, strip_prefix_word,
     },
     structure::gpio::GpioPin,
     structure::ir::{Action, BoolOp, Expr, SetupConfig, TaskChunk, ThreadChunk, VarValue},
@@ -143,19 +143,11 @@ pub fn extract_condition(content: &str) -> Option<Expr> {
     }
 
     if let Some((left_s, right_s)) = split_once_word(trimmed, "AND") {
-        return Some(Expr::Binary {
-            left: Box::new(extract_condition(left_s)?),
-            op: BoolOp::And,
-            right: Box::new(extract_condition(right_s)?),
-        });
+        return Some(build_logic_binary(left_s, BoolOp::And, right_s)?);
     }
 
     if let Some((left_s, right_s)) = split_once_word(trimmed, "OR") {
-        return Some(Expr::Binary {
-            left: Box::new(extract_condition(left_s)?),
-            op: BoolOp::Or,
-            right: Box::new(extract_condition(right_s)?),
-        });
+        return Some(build_logic_binary(left_s, BoolOp::Or, right_s)?);
     }
 
     if let Some(rest) = strip_prefix_word(trimmed, "NOT") {
@@ -170,12 +162,42 @@ pub fn extract_condition(content: &str) -> Option<Expr> {
     }
 
     let tokens: Vec<&str> = trimmed
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|s| !s.is_empty())
         .collect();
 
-    let pin_num = extract_gpio_number(&tokens)?;
-    Some(Expr::Gpio(GpioPin::input(pin_num)))
+    if let Some(pin_num) = extract_gpio_number(&tokens) {
+        return Some(Expr::Gpio(GpioPin::input(pin_num)));
+    }
+
+    // Variável booleana isolada (ex.: "bomba_ligada"), caso você também use no Expr
+    let var_name = tokens.first()?;
+    if is_valid_var_ident(var_name) {
+        return Some(Expr::Var(var_name.to_string()));
+    }
+
+    None
+}
+
+pub fn build_logic_binary(left_s: &str, op: BoolOp, right_s: &str) -> Option<Expr> {
+    let left_expr = extract_condition(left_s)?;
+    let right_expr = extract_condition(right_s)?;
+
+    let has_var = matches!(left_expr, Expr::Var(_)) || matches!(right_expr, Expr::Var(_));
+
+    if has_var {
+        Some(Expr::VarBinary {
+            left: Box::new(left_expr),
+            op,
+            right: Box::new(right_expr),
+        })
+    } else {
+        Some(Expr::Binary {
+            left: Box::new(left_expr),
+            op,
+            right: Box::new(right_expr),
+        })
+    }
 }
 
 pub fn extract_action(content: &str) -> Option<Action> {
