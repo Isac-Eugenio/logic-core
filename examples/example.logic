@@ -24,14 +24,14 @@ ENDTASK
 
 TASK principal1
   THREAD rung_01
-    GPIO10 AND GPI14 -> GPIO16 SET FALSE
+    GPIO2 AND GPIO4 -> GPIO6 SET TRUE
   ENDTHREAD
 
   THREAD rung_02
-    GPIO16 -> bomba_ligada SET FALSE
+    GPIO2 -> bomba_ligada SET FALSE
   ENDTHREAD
 
   THREAD rung_03
-    bomba_ligada AND GPIO16 -> bomba_ligada SET FALSE
+    bomba_ligada AND GPIO2 -> bomba_ligada SET FALSE
   ENDTHREAD
 ENDTASK

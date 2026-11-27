@@ -148,17 +148,31 @@ pub fn extract_gpio_number(tokens: &[&str]) -> Option<u8> {
 
 pub fn split_once_word<'a>(input: &'a str, word: &str) -> Option<(&'a str, &'a str)> {
     let upper = input.to_uppercase();
-    let target = format!(" {word} ");
-    let idx = upper.find(&target)?;
-    Some((&input[..idx], &input[idx + target.len()..]))
+    let word_upper = word.to_uppercase();
+    let mut search_from = 0;
+
+    while search_from <= upper.len() {
+        let rel_idx = upper[search_from..].find(&word_upper)?;
+        let start = search_from + rel_idx;
+        let end = start + word_upper.len();
+
+        if is_word_boundary_left(input, start) && is_word_boundary_right(input, end) {
+            return Some((&input[..start], &input[end..]));
+        }
+
+        search_from = end;
+    }
+
+    None
 }
 
 pub fn strip_prefix_word<'a>(input: &'a str, word: &str) -> Option<&'a str> {
     let trimmed = input.trim_start();
     let upper = trimmed.to_uppercase();
-    let prefix = format!("{word} ");
-    if upper.starts_with(&prefix) {
-        Some(&trimmed[prefix.len()..])
+    let word_upper = word.to_uppercase();
+
+    if upper.starts_with(&word_upper) && is_word_boundary_right(trimmed, word_upper.len()) {
+        Some(&trimmed[word_upper.len()..])
     } else {
         None
     }
@@ -223,4 +237,24 @@ pub fn is_valid_var_ident(token: &str) -> bool {
     }
 
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_word_boundary_right(input: &str, end: usize) -> bool {
+    if end >= input.len() {
+        return true;
+    }
+    let Some(next_ch) = input[end..].chars().next() else {
+        return true;
+    };
+    !next_ch.is_ascii_alphanumeric() && next_ch != '_'
+}
+
+fn is_word_boundary_left(input: &str, start: usize) -> bool {
+    if start == 0 {
+        return true;
+    }
+    let Some(prev_ch) = input[..start].chars().next_back() else {
+        return true;
+    };
+    !prev_ch.is_ascii_alphanumeric() && prev_ch != '_'
 }

@@ -1,50 +1,28 @@
-use crate::{
-    manager::source::{
-        SourceLine, extract_gpio_number, is_valid_var_ident, parse_setup_gpio, parse_setup_var,
-        split_once_word, strip_prefix_word,
-    },
-    structure::gpio::GpioPin,
-    structure::ir::{Action, BoolOp, Expr, SetupConfig, TaskChunk, ThreadChunk, VarValue},
-};
+use crate::manager::source::{SourceLine, parse_setup_gpio, parse_setup_var};
+use crate::structure::ir::{SetupConfig, TaskChunk, ThreadChunk};
+use crate::structure::parser::thread_error::{ThreadError, ThreadErrorKind};
 
-pub fn extract_between_markers(
-    lines: &[SourceLine],
-    start_key: &str,
-    end_key: &str,
-) -> Vec<Vec<SourceLine>> {
-    let start_upper = start_key.to_uppercase();
-    let end_upper = end_key.to_uppercase();
-
-    let mut chunks: Vec<Vec<SourceLine>> = Vec::new();
-    let mut current: Option<Vec<SourceLine>> = None;
-
-    for item in lines {
-        let code = item.code.trim();
-        if code.is_empty() {
-            if let Some(buf) = current.as_mut() {
-                buf.push(item.clone());
-            }
-            continue;
-        }
-
-        let upper = code.to_uppercase();
-        let first_token = upper.split_whitespace().next().unwrap_or("");
-
-        if first_token == start_upper {
-            current = Some(Vec::new());
-        } else if first_token == end_upper || upper.starts_with(&end_upper) {
-            if let Some(buf) = current.take() {
-                chunks.push(buf);
-            }
-        } else if let Some(buf) = current.as_mut() {
-            buf.push(item.clone());
-        }
+fn make_extract_thread_err(
+    line: usize,
+    thread_id: impl Into<String>,
+    kind: ThreadErrorKind,
+    message: String,
+) -> ThreadError {
+    ThreadError {
+        line,
+        thread_id: thread_id.into(),
+        kind,
+        message,
+        condition_error: None,
+        action_error: None,
     }
-
-    chunks
 }
-pub fn extract_tasks_and_threads(lines: &[SourceLine]) -> Vec<TaskChunk> {
+
+pub fn extract_tasks_and_threads_with_errors(
+    lines: &[SourceLine],
+) -> (Vec<TaskChunk>, Vec<ThreadError>) {
     let mut tasks: Vec<TaskChunk> = Vec::new();
+    let mut errors: Vec<ThreadError> = Vec::new();
     let mut current_task: Option<TaskChunk> = None;
     let mut current_thread: Option<ThreadChunk> = None;
 
@@ -62,30 +40,97 @@ pub fn extract_tasks_and_threads(lines: &[SourceLine]) -> Vec<TaskChunk> {
         let first = tokens.first().copied().unwrap_or("").to_uppercase();
 
         if first == "TASK" {
-            let header = tokens[1..].join(" ");
+            if let Some(th) = current_thread.take() {
+                errors.push(make_extract_thread_err(
+                    th.start_line,
+                    th.header.clone(),
+                    ThreadErrorKind::EmptyThread,
+                    format!(
+                        "Linha {}: THREAD '{}' não fechada com ENDTHREAD antes de nova TASK",
+                        th.start_line, th.header
+                    ),
+                ));
+                if let Some(prev_task) = current_task.as_mut() {
+                    prev_task.threads.push(th);
+                }
+            }
+            if let Some(prev_task) = current_task.take() {
+                tasks.push(prev_task);
+            }
+
+            let header = tokens[1..].join(" ").trim().to_string();
             current_task = Some(TaskChunk {
                 header,
                 start_line: item.line,
                 threads: Vec::new(),
             });
         } else if first == "ENDTASK" || upper.starts_with("ENDTASK") {
-            if let Some(mut task) = current_task.take() {
-                if let Some(th) = current_thread.take() {
+            if let Some(th) = current_thread.take() {
+                errors.push(make_extract_thread_err(
+                    th.start_line,
+                    th.header.clone(),
+                    ThreadErrorKind::EmptyThread,
+                    format!(
+                        "Linha {}: THREAD '{}' não fechada com ENDTHREAD antes de ENDTASK",
+                        th.start_line, th.header
+                    ),
+                ));
+                if let Some(task) = current_task.as_mut() {
                     task.threads.push(th);
                 }
+            }
+
+            if let Some(task) = current_task.take() {
                 tasks.push(task);
             }
         } else if first == "THREAD" {
-            let header = tokens[1..].join(" ");
+            if let Some(prev_th) = current_thread.take() {
+                errors.push(make_extract_thread_err(
+                    prev_th.start_line,
+                    prev_th.header.clone(),
+                    ThreadErrorKind::EmptyThread,
+                    format!(
+                        "Linha {}: THREAD '{}' não fechada com ENDTHREAD",
+                        prev_th.start_line, prev_th.header
+                    ),
+                ));
+                if let Some(task) = current_task.as_mut() {
+                    task.threads.push(prev_th);
+                }
+            }
+
+            let header = tokens[1..].join(" ").trim().to_string();
+            if header.is_empty() {
+                errors.push(make_extract_thread_err(
+                    item.line,
+                    "<sem_nome>",
+                    ThreadErrorKind::EmptyThread,
+                    format!("Linha {}: declaração THREAD sem nome", item.line),
+                ));
+            }
+
             current_thread = Some(ThreadChunk {
                 header,
                 start_line: item.line,
                 lines: Vec::new(),
             });
         } else if first == "ENDTHREAD" || upper.starts_with("ENDTHRE") {
-            if let Some(th) = current_thread.take() {
-                if let Some(task) = current_task.as_mut() {
-                    task.threads.push(th);
+            match current_thread.take() {
+                Some(th) => {
+                    if let Some(task) = current_task.as_mut() {
+                        task.threads.push(th);
+                    }
+                }
+                None => {
+                    errors.push(make_extract_thread_err(
+                        item.line,
+                        "<desconhecida>",
+                        ThreadErrorKind::EmptyThread,
+                        format!(
+                            "Linha {}: ENDTHREAD encontrado sem THREAD aberta",
+                            item.line
+                        ),
+                    ));
                 }
             }
         } else if let Some(th) = current_thread.as_mut() {
@@ -93,7 +138,26 @@ pub fn extract_tasks_and_threads(lines: &[SourceLine]) -> Vec<TaskChunk> {
         }
     }
 
-    tasks
+    if let Some(th) = current_thread.take() {
+        errors.push(make_extract_thread_err(
+            th.start_line,
+            th.header.clone(),
+            ThreadErrorKind::EmptyThread,
+            format!(
+                "Linha {}: THREAD '{}' não fechada com ENDTHREAD até o fim do arquivo",
+                th.start_line, th.header
+            ),
+        ));
+        if let Some(task) = current_task.as_mut() {
+            task.threads.push(th);
+        }
+    }
+
+    if let Some(task) = current_task.take() {
+        tasks.push(task);
+    }
+
+    (tasks, errors)
 }
 
 pub fn extract_setup_from_lines(lines: &[SourceLine]) -> SetupConfig {
@@ -136,144 +200,6 @@ pub fn extract_setup_from_lines(lines: &[SourceLine]) -> SetupConfig {
     setup
 }
 
-pub fn extract_condition(content: &str) -> Option<Expr> {
-    let trimmed = content.trim().trim_matches(|c| c == '(' || c == ')').trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    if let Some((left_s, right_s)) = split_once_word(trimmed, "AND") {
-        return Some(build_logic_binary(left_s, BoolOp::And, right_s)?);
-    }
-
-    if let Some((left_s, right_s)) = split_once_word(trimmed, "OR") {
-        return Some(build_logic_binary(left_s, BoolOp::Or, right_s)?);
-    }
-
-    if let Some(rest) = strip_prefix_word(trimmed, "NOT") {
-        return Some(Expr::UnaryNot(Box::new(extract_condition(rest)?)));
-    }
-
-    if trimmed.eq_ignore_ascii_case("TRUE") {
-        return Some(Expr::Literal(true));
-    }
-    if trimmed.eq_ignore_ascii_case("FALSE") {
-        return Some(Expr::Literal(false));
-    }
-
-    let tokens: Vec<&str> = trimmed
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    if let Some(pin_num) = extract_gpio_number(&tokens) {
-        return Some(Expr::Gpio(GpioPin::input(pin_num)));
-    }
-
-    // Variável booleana isolada (ex.: "bomba_ligada"), caso você também use no Expr
-    let var_name = tokens.first()?;
-    if is_valid_var_ident(var_name) {
-        return Some(Expr::Var(var_name.to_string()));
-    }
-
-    None
-}
-
-pub fn build_logic_binary(left_s: &str, op: BoolOp, right_s: &str) -> Option<Expr> {
-    let left_expr = extract_condition(left_s)?;
-    let right_expr = extract_condition(right_s)?;
-
-    let has_var = matches!(left_expr, Expr::Var(_)) || matches!(right_expr, Expr::Var(_));
-
-    if has_var {
-        Some(Expr::VarBinary {
-            left: Box::new(left_expr),
-            op,
-            right: Box::new(right_expr),
-        })
-    } else {
-        Some(Expr::Binary {
-            left: Box::new(left_expr),
-            op,
-            right: Box::new(right_expr),
-        })
-    }
-}
-
-pub fn extract_action(content: &str) -> Option<Action> {
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let tokens: Vec<&str> = trimmed
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    if tokens.is_empty() {
-        return None;
-    }
-
-    if let Some(pin_num) = extract_gpio_number(&tokens) {
-        let pin = GpioPin::output(pin_num);
-
-        if tokens.iter().any(|t| t.eq_ignore_ascii_case("RESET")) {
-            return Some(Action::Reset { pin });
-        }
-
-        if tokens.iter().any(|t| t.eq_ignore_ascii_case("SET")) {
-            let value = if tokens.iter().any(|t| t.eq_ignore_ascii_case("TRUE")) {
-                true
-            } else if tokens.iter().any(|t| t.eq_ignore_ascii_case("FALSE")) {
-                false
-            } else {
-                return None;
-            };
-
-            return Some(Action::Set { pin, value });
-        }
-
-        return None;
-    }
-
-    extract_var_action_from_tokens(&tokens)
-}
-
-fn extract_var_action_from_tokens(tokens: &[&str]) -> Option<Action> {
-    if tokens.len() < 2 {
-        return None;
-    }
-
-    let var_name = tokens[0];
-    if var_name.chars().next()?.is_ascii_digit() {
-        return None;
-    }
-
-    let op = tokens[1].to_uppercase();
-    if op == "RESET" {
-        return Some(Action::VarReset {
-            name: var_name.to_string(),
-        });
-    }
-
-    if op == "SET" {
-        let val_token = tokens.get(2)?;
-        let value = if val_token.eq_ignore_ascii_case("TRUE") {
-            VarValue::Bool(true)
-        } else if val_token.eq_ignore_ascii_case("FALSE") {
-            VarValue::Bool(false)
-        } else if let Ok(num) = val_token.parse::<i64>() {
-            VarValue::Int(num)
-        } else {
-            return None;
-        };
-
-        return Some(Action::VarSet {
-            name: var_name.to_string(),
-            value,
-        });
-    }
-
-    None
+pub fn extract_tasks_and_threads(lines: &[SourceLine]) -> Vec<TaskChunk> {
+    extract_tasks_and_threads_with_errors(lines).0
 }
