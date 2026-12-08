@@ -1,4 +1,5 @@
-pub mod gpio;
-pub mod ir;
-
-pub mod parser;
+pub mod errors;
+pub mod var;
+pub mod thread;
+pub mod setup;
+pub mod main;

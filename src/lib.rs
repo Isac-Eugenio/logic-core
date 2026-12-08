@@ -1,2 +1,2 @@
-pub mod manager;
 pub mod structure;
+pub mod pipeline;

@@ -1,37 +1,20 @@
--- Area de setup: declaracao de variaveis e direcao dos GPIOs
 SETUP
-  VAR bomba_ligada: BOOL = FALSE
-  VAR contador: INT = 0
+  VAR bomba := GPIO<OUT, GPIO2>
+  VAR contador := INT<0>
+  VAR boia := GPIO<IN, GPIO6>
 
-  GPIO2 SET IN
-  GPIO4 SET IN
-  GPIO6 SET OUT
 ENDSETUP
 
-TASK principal
-  THREAD rung_01
-    GPIO2 AND GPIO4 -> GPIO6 SET TRUE
+
+
+-- Execução principal
+MAIN
+  THREAD rung_01 
+    boia IS TRUE -> bomba SET TRUE
   ENDTHREAD
 
   THREAD rung_02
-    GPIO2 -> bomba_ligada SET FALSE
+    boia IS FALSE -> bomba SET TRUE
   ENDTHREAD
 
-  THREAD rung_03
-    bomba_ligada AND GPIO2 -> bomba_ligada SET FALSE
-  ENDTHREAD
-ENDTASK
-
-TASK principal1
-  THREAD rung_01
-    GPIO2 AND GPIO4 -> GPIO6 SET TRUE
-  ENDTHREAD
-
-  THREAD rung_02
-    GPIO2 -> bomba_ligada SET FALSE
-  ENDTHREAD
-
-  THREAD rung_03
-    bomba_ligada AND GPIO2 -> bomba_ligada SET FALSE
-  ENDTHREAD
-ENDTASK
+ENDMAIN
